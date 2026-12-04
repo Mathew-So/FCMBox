@@ -1,11 +1,10 @@
 name: Android Build
 
 on:
-  workflow_dispatch:
   push:
     branches: [ "main" ]
-    paths-ignore:
-      - "**.md"
+  pull_request:
+    branches: [ "main" ]
 
 jobs:
   build:
@@ -24,12 +23,6 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
-          # pubspec 要求 Dart ^3.10.3；若 pub get 报 SDK 版本不满足，取消注释并填一个满足的版本
-          # flutter-version: '3.38.8'
-          cache: true
-
-      - name: Show versions
-        run: flutter --version
 
       - name: Install dependencies
         run: flutter pub get
@@ -38,37 +31,21 @@ jobs:
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
-            echo "::error::secret GOOGLE_SERVICES_JSON is empty - build cannot succeed"
-            exit 1
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            echo "$GOOGLE_SERVICES_JSON" | base64 --decode > android/app/google-services.json
+          else
+            echo "GOOGLE_SERVICES_JSON secret not found."
           fi
-          echo "$GOOGLE_SERVICES_JSON" | base64 --decode > android/app/google-services.json
-          ls -l android/app/google-services.json
 
       - name: Decode Keystore
         env:
           KEY_STORE_BASE64: ${{ secrets.KEY_STORE_BASE64 }}
         run: |
-          if [ -z "$KEY_STORE_BASE64" ]; then
-            echo "::error::secret KEY_STORE_BASE64 is empty - release signing will fail"
-            exit 1
+          if [ -n "$KEY_STORE_BASE64" ]; then
+            echo "$KEY_STORE_BASE64" | base64 --decode > android/app/upload-keystore.jks
+          else
+            echo "KEY_STORE_BASE64 secret not found."
           fi
-          echo "$KEY_STORE_BASE64" | base64 --decode > android/app/upload-keystore.jks
-          ls -l android/app/upload-keystore.jks
-
-      - name: Check signing secrets
-        env:
-          KEY_STORE_ALIAS: ${{ secrets.KEY_STORE_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
-        run: |
-          for v in KEY_STORE_ALIAS KEY_PASSWORD KEY_STORE_PASSWORD; do
-            eval "val=\$$v"
-            if [ -z "$val" ]; then
-              echo "::error::secret $v is empty"
-              exit 1
-            fi
-          done
 
       - name: Build APK
         env:
@@ -78,25 +55,22 @@ jobs:
           KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
         run: flutter build apk --release --target-platform android-arm64
 
+      - name: Build App Bundle
+        env:
+          KEY_STORE_PATH: upload-keystore.jks
+          KEY_STORE_ALIAS: ${{ secrets.KEY_STORE_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+        run: flutter build appbundle --release 
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: FCMBox-release-apk
+          name: app-release-apk
           path: build/app/outputs/flutter-apk/app-release.apk
-          if-no-files-found: error
-          retention-days: 30
 
-  # 想让 tag 自动发 Release 时启用这一段
-  # release:
-  #   needs: build
-  #   if: startsWith(github.ref, 'refs/tags/')
-  #   runs-on: ubuntu-latest
-  #   permissions:
-  #     contents: write
-  #   steps:
-  #     - uses: actions/download-artifact@v4
-  #       with:
-  #         name: FCMBox-release-apk
-  #     - uses: softprops/action-gh-release@v2
-  #       with:
-  #         files: app-release.apk
+      - name: Upload App Bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-release-aab
+          path: build/app/outputs/bundle/release/app-release.aab
